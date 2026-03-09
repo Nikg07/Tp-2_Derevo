@@ -1,11 +1,11 @@
-#define _CRT_SECURE_NO_WARNINGS 1
+ï»¿#define _CRT_SECURE_NO_WARNINGS 1
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
 #include <limits.h>
 
-// ===== Ñ×¨Ò×ÈÊÈ ÏÀÌßÒÈ =====
+// ===== Ğ¡Ğ§ĞĞ¢Ğ§Ğ˜ĞšĞ˜ ĞŸĞĞœĞ¯Ğ¢Ğ˜ =====
 int malloc_count = 0;
 int free_count = 0;
 
@@ -21,7 +21,7 @@ void my_free(void* ptr) {
     }
 }
 
-// ===== ÑÒĞÓÊÒÓĞÀ ÄÅĞÅÂÀ =====
+// ===== Ğ¡Ğ¢Ğ Ğ£ĞšĞ¢Ğ£Ğ Ğ Ğ”Ğ•Ğ Ğ•Ğ’Ğ =====
 typedef enum { NODE_NUM, NODE_VAR, NODE_UNARY, NODE_BINARY } NodeType;
 
 typedef struct Node {
@@ -30,7 +30,7 @@ typedef struct Node {
         int num;                 // NODE_NUM
         char var;                // NODE_VAR
         struct {                  // NODE_UNARY
-            char op;              // '!' èëè '-'
+            char op;              // '!' Ğ¸Ğ»Ğ¸ '-'
             struct Node* child;
         } unary;
         struct {                  // NODE_BINARY
@@ -83,7 +83,7 @@ void free_tree(Node* node) {
     my_free(node);
 }
 
-// ===== ÂÛÂÎÄ ÄÅĞÅÂÀ =====
+// ===== Ğ’Ğ«Ğ’ĞĞ” Ğ”Ğ•Ğ Ğ•Ğ’Ğ =====
 void print_prefix(Node* node, FILE* out) {
     if (!node) return;
     switch (node->type) {
@@ -132,7 +132,7 @@ void print_postfix(Node* node, FILE* out) {
     }
 }
 
-// ===== ÏĞÎÂÅĞÊÀ ÄÎÏÓÑÒÈÌÛÕ ÑÈÌÂÎËÎÂ =====
+// ===== ĞŸĞ ĞĞ’Ğ•Ğ ĞšĞ Ğ”ĞĞŸĞ£Ğ¡Ğ¢Ğ˜ĞœĞ«Ğ¥ Ğ¡Ğ˜ĞœĞ’ĞĞ›ĞĞ’ =====
 int is_valid_expr_char(char c) {
     if (isdigit(c)) return 1;
     if (islower(c)) return 1;
@@ -147,7 +147,7 @@ int is_valid_expr(const char* s) {
     return 1;
 }
 
-// ===== ÏÀĞÑÅĞ ÈÍÔÈÊÑÍÎÉ ÇÀÏÈÑÈ =====
+// ===== ĞŸĞĞ Ğ¡Ğ•Ğ  Ğ˜ĞĞ¤Ğ˜ĞšĞ¡ĞĞĞ™ Ğ—ĞĞŸĞ˜Ğ¡Ğ˜ =====
 typedef struct {
     const char* s;
     int pos;
@@ -302,7 +302,7 @@ Node* parse_infix(const char* str) {
     return res;
 }
 
-// ===== ÏÀĞÑÅĞ ÏĞÅÔÈÊÑÍÎÉ ÇÀÏÈÑÈ =====
+// ===== ĞŸĞĞ Ğ¡Ğ•Ğ  ĞŸĞ Ğ•Ğ¤Ğ˜ĞšĞ¡ĞĞĞ™ Ğ—ĞĞŸĞ˜Ğ¡Ğ˜ =====
 typedef struct {
     const char* s;
     int pos;
@@ -330,7 +330,7 @@ Node* parse_prefix_sub(ParserPrefix* p) {
         return create_var(c);
     }
     if (strchr("+-*/%#!", c)) {
-        p->pos++;                      // îïåğàòîğ
+        p->pos++;                      // Ğ¾Ğ¿ĞµÑ€Ğ°Ñ‚Ğ¾Ñ€
         skip_spaces_pref(p);
         if (p->s[p->pos] != '(') return NULL;
         p->pos++;                      // '('
@@ -338,7 +338,7 @@ Node* parse_prefix_sub(ParserPrefix* p) {
         if (!left) return NULL;
         skip_spaces_pref(p);
         if (p->s[p->pos] == ',') {
-            p->pos++;                   // çàïÿòàÿ
+            p->pos++;                   // Ğ·Ğ°Ğ¿ÑÑ‚Ğ°Ñ
             Node* right = parse_prefix_sub(p);
             if (!right) {
                 free_tree(left);
@@ -380,7 +380,7 @@ Node* parse_prefix(const char* str) {
     return res;
 }
 
-// ===== ÏÀĞÑÅĞ ÏÎÑÒÔÈÊÑÍÎÉ ÇÀÏÈÑÈ =====
+// ===== ĞŸĞĞ Ğ¡Ğ•Ğ  ĞŸĞĞ¡Ğ¢Ğ¤Ğ˜ĞšĞ¡ĞĞĞ™ Ğ—ĞĞŸĞ˜Ğ¡Ğ˜ =====
 typedef struct {
     const char* s;
     int pos;
@@ -413,7 +413,7 @@ Node* parse_postfix_sub(ParserPostfix* p) {
         if (!left) return NULL;
         skip_spaces_post(p);
         if (p->s[p->pos] == ',') {
-            p->pos++;                    // çàïÿòàÿ
+            p->pos++;                    // Ğ·Ğ°Ğ¿ÑÑ‚Ğ°Ñ
             Node* right = parse_postfix_sub(p);
             if (!right) {
                 free_tree(left);
@@ -470,15 +470,15 @@ Node* parse_postfix(const char* str) {
     return res;
 }
 
-// ===== ÃËÎÁÀËÜÍÎÅ ÄÅĞÅÂÎ =====
+// ===== Ğ“Ğ›ĞĞ‘ĞĞ›Ğ¬ĞĞĞ• Ğ”Ğ•Ğ Ğ•Ğ’Ğ =====
 Node* root = NULL;
 
-// ===== ÂÑÏÎÌÎÃÀÒÅËÜÍÀß ÔÓÍÊÖÈß ÄËß INCORRECT =====
+// ===== Ğ’Ğ¡ĞŸĞĞœĞĞ“ĞĞ¢Ğ•Ğ›Ğ¬ĞĞĞ¯ Ğ¤Ğ£ĞĞšĞ¦Ğ˜Ğ¯ Ğ”Ğ›Ğ¯ INCORRECT =====
 void print_incorrect(FILE* out) {
     fprintf(out, "incorrect\n");
 }
 
-// ===== ÃËÀÂÍÀß ÔÓÍÊÖÈß =====
+// ===== Ğ“Ğ›ĞĞ’ĞĞĞ¯ Ğ¤Ğ£ĞĞšĞ¦Ğ˜Ğ¯ =====
 int main() {
     FILE* input = fopen("input.txt", "r");
     FILE* output = fopen("output.txt", "w");
@@ -490,17 +490,17 @@ int main() {
     char line[10000];
     if (input) {
         while (fgets(line, sizeof(line), input)) {
-            // óäàëÿåì \r è \n
+            // ÑƒĞ´Ğ°Ğ»ÑĞµĞ¼ \r Ğ¸ \n
             line[strcspn(line, "\r\n")] = '\0';
-            // óäàëÿåì ïğîáåëû â êîíöå
+            // ÑƒĞ´Ğ°Ğ»ÑĞµĞ¼ Ğ¿Ñ€Ğ¾Ğ±ĞµĞ»Ñ‹ Ğ² ĞºĞ¾Ğ½Ñ†Ğµ
             size_t len = strlen(line);
             while (len > 0 && isspace((unsigned char)line[len - 1])) {
                 line[len - 1] = '\0';
                 len--;
             }
-            if (line[0] == '\0') continue;   // ïóñòàÿ ñòğîêà
+            if (line[0] == '\0') continue;   // Ğ¿ÑƒÑÑ‚Ğ°Ñ ÑÑ‚Ñ€Ğ¾ĞºĞ°
 
-            // êîïèÿ äëÿ strtok
+            // ĞºĞ¾Ğ¿Ğ¸Ñ Ğ´Ğ»Ñ strtok
             char* line_copy = (char*)my_malloc(strlen(line) + 1);
             if (!line_copy) continue;
             strcpy(line_copy, line);
@@ -512,7 +512,7 @@ int main() {
                 continue;
             }
 
-            // àğãóìåíò – îñòàòîê ñòğîêè ïîñëå êîìàíäû
+            // Ğ°Ñ€Ğ³ÑƒĞ¼ĞµĞ½Ñ‚ â€“ Ğ¾ÑÑ‚Ğ°Ñ‚Ğ¾Ğº ÑÑ‚Ñ€Ğ¾ĞºĞ¸ Ğ¿Ğ¾ÑĞ»Ğµ ĞºĞ¾Ğ¼Ğ°Ğ½Ğ´Ñ‹
             char* args = line + strlen(cmd);
             while (*args == ' ' || *args == '\t') args++;
 
@@ -617,7 +617,7 @@ int main() {
     fclose(output);
     if (root) free_tree(root);
 
-    // ñòàòèñòèêà ïàìÿòè
+    // ÑÑ‚Ğ°Ñ‚Ğ¸ÑÑ‚Ğ¸ĞºĞ° Ğ¿Ğ°Ğ¼ÑÑ‚Ğ¸
     FILE* memstat = fopen("memstat.txt", "w");
     if (memstat) {
         fprintf(memstat, "malloc:%d\n", malloc_count);
