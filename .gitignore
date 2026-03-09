@@ -361,3 +361,6 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+/Tp-2_Derevo/input.txt
+/Tp-2_Derevo/memstat.txt
+/Tp-2_Derevo/output.txt
