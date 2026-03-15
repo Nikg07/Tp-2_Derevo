@@ -23,22 +23,23 @@ void my_free(void* ptr) {
 
 // ===== СТРУКТУРА УЗЛА ДЕРЕВА =====
 typedef enum {
-    NODE_NUM, // число
-    NODE_VAR, // переменная
-    NODE_UNARY, // унарные + и -
-    NODE_BINARY } NodeType; // бинарные операции
+    NODE_NUM,      // число
+    NODE_VAR,      // переменная
+    NODE_UNARY,    // унарные операции (! и -)
+    NODE_BINARY    // бинарные операции (+, -, *, /, %, #)
+} NodeType;
 
 typedef struct Node {
     NodeType type;
     union {
-        int num;                 
-        char var;                
-        struct {                  
-            char op;              
+        int num;                 // для NODE_NUM
+        char var;                // для NODE_VAR
+        struct {                  // для NODE_UNARY
+            char op;
             struct Node* child;
         } unary;
-        struct {                  
-            char op;              
+        struct {                  // для NODE_BINARY
+            char op;
             struct Node* left;
             struct Node* right;
         } binary;
@@ -52,6 +53,7 @@ Node* create_num(int val) {
     n->data.num = val;
     return n;
 }
+
 Node* create_var(char c) {
     Node* n = (Node*)my_malloc(sizeof(Node));
     n->type = NODE_VAR;
@@ -92,7 +94,7 @@ void free_tree(Node* node) {
 int is_valid_expr_char(char c) {
     if (isdigit(c)) return 1;
     if (islower(c)) return 1;
-    if (strchr("+-*/%#!(),", c)) return 1;  
+    if (strchr("+-*/%#!(),", c)) return 1;
     if (isspace(c)) return 1;
     return 0;
 }
@@ -171,9 +173,10 @@ Node* parse_unary(ParserInfix* p) {
     Node* node = parse_primary(p);
     if (!node) return NULL;
     skip_spaces_inf(p);
-    if (current_char_inf(p) == '!') {
+    while (current_char_inf(p) == '!') {
         p->pos++;
         node = create_unary('!', node);
+        skip_spaces_inf(p);
     }
     while (minus_cnt-- > 0) {
         node = create_unary('-', node);
@@ -330,7 +333,7 @@ Node* parse_prefix(const char* str) {
     Node* res = parse_prefix_sub(&p);
     if (res) {
         skip_spaces_pref(&p);
-        if (p.s[p.pos] != '\0') {
+        if (p.s[p.pos] != '\0') {   // исправлено: p.s[p.pos]
             free_tree(res);
             return NULL;
         }
@@ -420,7 +423,7 @@ Node* parse_postfix(const char* str) {
     Node* res = parse_postfix_sub(&p);
     if (res) {
         skip_spaces_post(&p);
-        if (p.s[p.pos] != '\0') {
+        if (p.s[p.pos] != '\0') {   // исправлено: p.s[p.pos]
             free_tree(res);
             return NULL;
         }
@@ -477,6 +480,26 @@ void print_postfix(Node* node, FILE* out) {
     }
 }
 
+// ===== ПРОВЕРКА, ЧТО ВСЕ ПЕРЕМЕННЫЕ ОПРЕДЕЛЕНЫ =====
+int check_vars(Node* node, int* defined) {
+    if (!node) return 1;
+    switch (node->type) {
+    case NODE_NUM:
+        return 1;
+    case NODE_VAR: {
+        int idx = node->data.var - 'a';
+        if (idx < 0 || idx >= 26) return 0;
+        return defined[idx];
+    }
+    case NODE_UNARY:
+        return check_vars(node->data.unary.child, defined);
+    case NODE_BINARY:
+        return check_vars(node->data.binary.left, defined) &&
+            check_vars(node->data.binary.right, defined);
+    }
+    return 0;
+}
+
 // ===== ВЫЧИСЛЕНИЕ =====
 long long eval_node(Node* node, int* vars, int* error) {
     if (!node) { *error = 1; return 0; }
@@ -497,7 +520,6 @@ long long eval_node(Node* node, int* vars, int* error) {
             long long res = 1;
             for (long long i = 2; i <= val; i++) {
                 res *= i;
-                if (res > INT_MAX) { *error = 1; return 0; }
             }
             return res;
         }
@@ -553,7 +575,7 @@ void handle_parse(const char* args, FILE* out) {
         return;
     }
     if (!is_valid_expr(args)) {
-        fprintf(out, "incorrect\n");
+        print_incorrect(out);
         return;
     }
     Node* new_root = parse_infix(args);
@@ -573,7 +595,7 @@ void handle_load_prf(const char* args, FILE* out) {
         return;
     }
     if (!is_valid_expr(args)) {
-        fprintf(out, "incorrect\n");
+        print_incorrect(out);
         return;
     }
     Node* new_root = parse_prefix(args);
@@ -593,7 +615,7 @@ void handle_load_pst(const char* args, FILE* out) {
         return;
     }
     if (!is_valid_expr(args)) {
-        fprintf(out, "incorrect\n");
+        print_incorrect(out);
         return;
     }
     Node* new_root = parse_postfix(args);
@@ -631,6 +653,7 @@ void handle_eval(const char* args, FILE* out) {
         return;
     }
     int vars[26] = { 0 };
+    int defined[26] = { 0 };
     const char* p = args;
     while (*p) {
         while (isspace(*p)) p++;
@@ -649,12 +672,16 @@ void handle_eval(const char* args, FILE* out) {
         long long val = 0;
         while (isdigit(*p)) {
             val = val * 10 + (*p - '0');
-            if (val > 2147483647) { print_incorrect(out); return; }
             p++;
         }
-        val *= sign;
+        long long value = val * sign;
+        if (value < INT_MIN || value > INT_MAX) {
+            print_incorrect(out);
+            return;
+        }
         int idx = name - 'a';
-        vars[idx] = (int)val;
+        vars[idx] = (int)value;
+        defined[idx] = 1;
         while (isspace(*p)) p++;
         if (*p == ',') {
             p++;
@@ -667,6 +694,10 @@ void handle_eval(const char* args, FILE* out) {
             print_incorrect(out);
             return;
         }
+    }
+    if (!check_vars(root, defined)) {
+        print_incorrect(out);
+        return;
     }
     int error = 0;
     long long res = eval_node(root, vars, &error);
@@ -698,35 +729,33 @@ int main() {
             }
             if (line[0] == '\0') continue;
 
-            char* line_copy = (char*)my_malloc(strlen(line) + 1);
-            if (!line_copy) continue;
-            strcpy(line_copy, line);
+            char* p = line;
+            while (isspace(*p)) p++;
+            if (*p == '\0') continue;
 
-            char* cmd = strtok(line_copy, " \t");
-            if (!cmd) {
-                my_free(line_copy);
-                print_incorrect(output);
-                continue;
-            }
+            char* cmd_start = p;
+            while (*p && !isspace(*p)) p++;
+            char* cmd_end = p;
+            int cmd_len = cmd_end - cmd_start;
 
-            char* args = line + strlen(cmd);
-            while (*args == ' ' || *args == '\t') args++;
+            while (isspace(*p)) p++;
+            char* args = p;
 
             int handled = 0;
 
-            if (strcmp(cmd, "parse") == 0) {
+            if (cmd_len == 5 && memcmp(cmd_start, "parse", 5) == 0) {
                 handle_parse(args, output);
                 handled = 1;
             }
-            else if (strcmp(cmd, "load_prf") == 0) {
+            else if (cmd_len == 8 && memcmp(cmd_start, "load_prf", 8) == 0) {
                 handle_load_prf(args, output);
                 handled = 1;
             }
-            else if (strcmp(cmd, "load_pst") == 0) {
+            else if (cmd_len == 8 && memcmp(cmd_start, "load_pst", 8) == 0) {
                 handle_load_pst(args, output);
                 handled = 1;
             }
-            else if (strcmp(cmd, "save_prf") == 0) {
+            else if (cmd_len == 8 && memcmp(cmd_start, "save_prf", 8) == 0) {
                 if (*args != '\0') {
                     print_incorrect(output);
                 }
@@ -735,7 +764,7 @@ int main() {
                 }
                 handled = 1;
             }
-            else if (strcmp(cmd, "save_pst") == 0) {
+            else if (cmd_len == 8 && memcmp(cmd_start, "save_pst", 8) == 0) {
                 if (*args != '\0') {
                     print_incorrect(output);
                 }
@@ -744,7 +773,7 @@ int main() {
                 }
                 handled = 1;
             }
-            else if (strcmp(cmd, "eval") == 0) {
+            else if (cmd_len == 4 && memcmp(cmd_start, "eval", 4) == 0) {
                 if (*args == '\0') {
                     print_incorrect(output);
                 }
@@ -757,8 +786,6 @@ int main() {
             if (!handled) {
                 print_incorrect(output);
             }
-
-            my_free(line_copy);
         }
         fclose(input);
     }
