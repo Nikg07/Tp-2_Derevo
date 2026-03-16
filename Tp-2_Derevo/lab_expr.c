@@ -1,19 +1,31 @@
-﻿#define _CRT_SECURE_NO_WARNINGS 1
+﻿#define _CRT_SECURE_NO_WARNINGS
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
 #include <limits.h>
 
-// ===== СЧЁТЧИКИ ПАМЯТИ =====
-int malloc_count = 0;
-int free_count = 0;
+ /* ---------- Подсчёт вызовов функций памяти ---------- */
+static size_t malloc_count = 0;
+static size_t calloc_count = 0;
+static size_t realloc_count = 0;
+static size_t free_count = 0;
 
 void* my_malloc(size_t size) {
     malloc_count++;
     return malloc(size);
 }
-
+void* my_calloc(size_t nmemb, size_t size) {
+    calloc_count++;
+    return calloc(nmemb, size);
+}
+void* my_realloc(void* ptr, size_t size) {
+    if (ptr == NULL)
+        malloc_count++;
+    else
+        realloc_count++;
+    return realloc(ptr, size);
+}
 void my_free(void* ptr) {
     if (ptr) {
         free_count++;
@@ -21,785 +33,846 @@ void my_free(void* ptr) {
     }
 }
 
-// ===== СТРУКТУРА УЗЛА ДЕРЕВА =====
-typedef enum {
-    NODE_NUM,      // число
-    NODE_VAR,      // переменная
-    NODE_UNARY,    // унарные операции (! и -)
-    NODE_BINARY    // бинарные операции (+, -, *, /, %, #)
-} NodeType;
+#define malloc my_malloc
+#define calloc my_calloc
+#define realloc my_realloc
+#define free my_free
+
+/* ---------- Структура узла дерева выражения ---------- */
+typedef enum { CONST, VAR, UNARY, BINARY } NodeType;
 
 typedef struct Node {
     NodeType type;
     union {
-        int num;                 // для NODE_NUM
-        char var;                // для NODE_VAR
-        struct {                  // для NODE_UNARY
-            char op;
-            struct Node* child;
+        int const_val;               /* CONST */
+        char var_name;                /* VAR */
+        struct {
+            char op;                   /* UNARY: '-' или '!' */
+            struct Node* operand;
         } unary;
-        struct {                  // для NODE_BINARY
-            char op;
+        struct {
+            char op;                   /* BINARY: + - * / % # */
             struct Node* left;
             struct Node* right;
         } binary;
     } data;
 } Node;
 
-// создание узлов
-Node* create_num(int val) {
-    Node* n = (Node*)my_malloc(sizeof(Node));
-    n->type = NODE_NUM;
-    n->data.num = val;
-    return n;
+/* ---------- Создание узлов ---------- */
+Node* create_const(int val) {
+    Node* node = (Node*)malloc(sizeof(Node));
+    node->type = CONST;
+    node->data.const_val = val;
+    return node;
 }
 
-Node* create_var(char c) {
-    Node* n = (Node*)my_malloc(sizeof(Node));
-    n->type = NODE_VAR;
-    n->data.var = c;
-    return n;
+Node* create_var(char name) {
+    Node* node = (Node*)malloc(sizeof(Node));
+    node->type = VAR;
+    node->data.var_name = name;
+    return node;
 }
 
-Node* create_unary(char op, Node* child) {
-    Node* n = (Node*)my_malloc(sizeof(Node));
-    n->type = NODE_UNARY;
-    n->data.unary.op = op;
-    n->data.unary.child = child;
-    return n;
+Node* create_unary(char op, Node* operand) {
+    Node* node = (Node*)malloc(sizeof(Node));
+    node->type = UNARY;
+    node->data.unary.op = op;
+    node->data.unary.operand = operand;
+    return node;
 }
 
 Node* create_binary(char op, Node* left, Node* right) {
-    Node* n = (Node*)my_malloc(sizeof(Node));
-    n->type = NODE_BINARY;
-    n->data.binary.op = op;
-    n->data.binary.left = left;
-    n->data.binary.right = right;
-    return n;
+    Node* node = (Node*)malloc(sizeof(Node));
+    node->type = BINARY;
+    node->data.binary.op = op;
+    node->data.binary.left = left;
+    node->data.binary.right = right;
+    return node;
 }
 
-// освобождение дерева
-void free_tree(Node* node) {
+/* ---------- Освобождение дерева ---------- */
+void free_node(Node* node) {
     if (!node) return;
-    if (node->type == NODE_UNARY)
-        free_tree(node->data.unary.child);
-    else if (node->type == NODE_BINARY) {
-        free_tree(node->data.binary.left);
-        free_tree(node->data.binary.right);
+    if (node->type == UNARY)
+        free_node(node->data.unary.operand);
+    else if (node->type == BINARY) {
+        free_node(node->data.binary.left);
+        free_node(node->data.binary.right);
     }
-    my_free(node);
+    free(node);
 }
 
-// ===== ПРОВЕРКА ДОПУСТИМЫХ СИМВОЛОВ =====
-int is_valid_expr_char(char c) {
-    if (isdigit(c)) return 1;
-    if (islower(c)) return 1;
-    if (strchr("+-*/%#!(),", c)) return 1;
-    if (isspace(c)) return 1;
-    return 0;
+/* ---------- Вспомогательные функции ---------- */
+void skip_spaces(const char* s, int* pos) {
+    while (s[*pos] && isspace((unsigned char)s[*pos]))
+        (*pos)++;
 }
 
-int is_valid_expr(const char* s) {
-    for (; *s; s++)
-        if (!is_valid_expr_char(*s)) return 0;
-    return 1;
-}
+/* ---------- Парсер инфиксной записи (естественный язык) ---------- */
+static Node* parse_expr(const char* s, int* pos);
+static Node* parse_term5(const char* s, int* pos);
+static Node* parse_term4(const char* s, int* pos);
+static Node* parse_term2(const char* s, int* pos);
+static Node* parse_term1(const char* s, int* pos);
+static Node* parse_primary(const char* s, int* pos);
 
-// ===== ПАРСЕР ИНФИКСНОЙ ЗАПИСИ =====
-typedef struct {
-    const char* s;
-    int pos;
-} ParserInfix;
-
-void skip_spaces_inf(ParserInfix* p) {
-    while (p->s[p->pos] && isspace(p->s[p->pos])) p->pos++;
-}
-
-char current_char_inf(ParserInfix* p) {
-    skip_spaces_inf(p);
-    return p->s[p->pos];
-}
-
-int eof_inf(ParserInfix* p) {
-    skip_spaces_inf(p);
-    return p->s[p->pos] == '\0';
-}
-
-Node* parse_primary(ParserInfix* p);
-Node* parse_unary(ParserInfix* p);
-Node* parse_factor(ParserInfix* p);
-Node* parse_term(ParserInfix* p);
-Node* parse_expression(ParserInfix* p);
-
-Node* parse_primary(ParserInfix* p) {
-    char c = current_char_inf(p);
+static Node* parse_primary(const char* s, int* pos) {
+    skip_spaces(s, pos);
+    char c = s[*pos];
     if (c == '(') {
-        p->pos++;
-        Node* node = parse_expression(p);
-        if (!node) return NULL;
-        if (current_char_inf(p) != ')') {
-            free_tree(node);
+        (*pos)++;
+        Node* expr = parse_expr(s, pos);
+        if (!expr) return NULL;
+        skip_spaces(s, pos);
+        if (s[*pos] != ')') {
+            free_node(expr);
             return NULL;
         }
-        p->pos++;
-        return node;
+        (*pos)++;
+        return expr;
     }
-    else if (isdigit(c)) {
-        long long val = 0;
-        int digits = 0;
-        while (isdigit(p->s[p->pos])) {
-            val = val * 10 + (p->s[p->pos] - '0');
+    else if (isdigit((unsigned char)c)) {
+        long val = 0;
+        int start = *pos;
+        while (isdigit((unsigned char)s[*pos])) {
+            val = val * 10 + (s[*pos] - '0');
             if (val > 2147483647) return NULL;
-            p->pos++;
-            digits++;
+            (*pos)++;
         }
-        if (digits == 0) return NULL;
-        return create_num((int)val);
+        if (*pos == start) return NULL;
+        return create_const((int)val);
     }
-    else if (islower(c)) {
-        p->pos++;
+    else if (islower((unsigned char)c)) {
+        (*pos)++;
         return create_var(c);
     }
     return NULL;
 }
 
-Node* parse_unary(ParserInfix* p) {
-    int minus_cnt = 0;
-    while (current_char_inf(p) == '-') {
-        minus_cnt++;
-        p->pos++;
-        skip_spaces_inf(p);
-    }
-    Node* node = parse_primary(p);
+static Node* parse_term1(const char* s, int* pos) {
+    Node* node = parse_primary(s, pos);
     if (!node) return NULL;
-    skip_spaces_inf(p);
-    while (current_char_inf(p) == '!') {
-        p->pos++;
-        node = create_unary('!', node);
-        skip_spaces_inf(p);
-    }
-    while (minus_cnt-- > 0) {
-        node = create_unary('-', node);
+    skip_spaces(s, pos);
+    while (s[*pos] == '!') {
+        (*pos)++;
+        Node* newnode = create_unary('!', node);
+        if (!newnode) {
+            free_node(node);
+            return NULL;
+        }
+        node = newnode;
+        skip_spaces(s, pos);
     }
     return node;
 }
 
-Node* parse_factor(ParserInfix* p) {
-    Node* left = parse_unary(p);
+static Node* parse_term2(const char* s, int* pos) {
+    skip_spaces(s, pos);
+    if (s[*pos] == '-') {
+        (*pos)++;
+        Node* sub = parse_term2(s, pos);
+        if (!sub) return NULL;
+        return create_unary('-', sub);
+    }
+    return parse_term1(s, pos);
+}
+
+static Node* parse_term4(const char* s, int* pos) {
+    Node* left = parse_term2(s, pos);
     if (!left) return NULL;
-    while (1) {
-        skip_spaces_inf(p);
-        char op = current_char_inf(p);
-        if (op == '#') {
-            p->pos++;
-            Node* right = parse_unary(p);
-            if (!right) {
-                free_tree(left);
-                return NULL;
-            }
-            left = create_binary('#', left, right);
+    skip_spaces(s, pos);
+    while (s[*pos] == '*' || s[*pos] == '/' || s[*pos] == '%') {
+        char op = s[*pos];
+        (*pos)++;
+        Node* right = parse_term2(s, pos);
+        if (!right) {
+            free_node(left);
+            return NULL;
         }
-        else {
-            break;
+        Node* newnode = create_binary(op, left, right);
+        if (!newnode) {
+            free_node(left);
+            free_node(right);
+            return NULL;
         }
+        left = newnode;
+        skip_spaces(s, pos);
     }
     return left;
 }
 
-Node* parse_term(ParserInfix* p) {
-    Node* left = parse_factor(p);
+static Node* parse_term5(const char* s, int* pos) {
+    Node* left = parse_term4(s, pos);
     if (!left) return NULL;
-    while (1) {
-        skip_spaces_inf(p);
-        char op = current_char_inf(p);
-        if (op == '*' || op == '/' || op == '%') {
-            p->pos++;
-            Node* right = parse_factor(p);
-            if (!right) {
-                free_tree(left);
-                return NULL;
-            }
-            left = create_binary(op, left, right);
+    skip_spaces(s, pos);
+    while (s[*pos] == '#') {
+        char op = s[*pos];
+        (*pos)++;
+        Node* right = parse_term4(s, pos);
+        if (!right) {
+            free_node(left);
+            return NULL;
         }
-        else {
-            break;
+        Node* newnode = create_binary(op, left, right);
+        if (!newnode) {
+            free_node(left);
+            free_node(right);
+            return NULL;
         }
+        left = newnode;
+        skip_spaces(s, pos);
     }
     return left;
 }
 
-Node* parse_expression(ParserInfix* p) {
-    Node* left = parse_term(p);
+static Node* parse_expr(const char* s, int* pos) {
+    Node* left = parse_term5(s, pos);
     if (!left) return NULL;
-    while (1) {
-        skip_spaces_inf(p);
-        char op = current_char_inf(p);
-        if (op == '+' || op == '-') {
-            p->pos++;
-            Node* right = parse_term(p);
-            if (!right) {
-                free_tree(left);
-                return NULL;
-            }
-            left = create_binary(op, left, right);
+    skip_spaces(s, pos);
+    while (s[*pos] == '+' || s[*pos] == '-') {
+        char op = s[*pos];
+        (*pos)++;
+        Node* right = parse_term5(s, pos);
+        if (!right) {
+            free_node(left);
+            return NULL;
         }
-        else {
-            break;
+        Node* newnode = create_binary(op, left, right);
+        if (!newnode) {
+            free_node(left);
+            free_node(right);
+            return NULL;
         }
+        left = newnode;
+        skip_spaces(s, pos);
     }
     return left;
 }
 
-Node* parse_infix(const char* str) {
-    ParserInfix p;
-    p.s = str;
-    p.pos = 0;
-    Node* res = parse_expression(&p);
-    if (res && !eof_inf(&p)) {
-        free_tree(res);
-        return NULL;
+Node* parse_infix(const char* s) {
+    int pos = 0;
+    Node* root = parse_expr(s, &pos);
+    if (root) {
+        skip_spaces(s, &pos);
+        if (s[pos] != '\0') {
+            free_node(root);
+            root = NULL;
+        }
     }
-    return res;
+    return root;
 }
 
-// ===== ПАРСЕР ПРЕФИКСНОЙ ЗАПИСИ =====
-typedef struct {
-    const char* s;
-    int pos;
-} ParserPrefix;
-
-void skip_spaces_pref(ParserPrefix* p) {
-    while (p->s[p->pos] && isspace(p->s[p->pos])) p->pos++;
-}
-
-Node* parse_prefix_sub(ParserPrefix* p) {
-    skip_spaces_pref(p);
-    char c = p->s[p->pos];
+/* ---------- Парсер префиксной записи ---------- */
+static Node* parse_prefix_rec(const char* s, int* pos) {
+    skip_spaces(s, pos);
+    char c = s[*pos];
     if (c == '\0') return NULL;
-    if (isdigit(c)) {
-        long long val = 0;
-        while (isdigit(p->s[p->pos])) {
-            val = val * 10 + (p->s[p->pos] - '0');
+    if (isdigit((unsigned char)c)) {
+        long val = 0;
+        int start = *pos;
+        while (isdigit((unsigned char)s[*pos])) {
+            val = val * 10 + (s[*pos] - '0');
             if (val > 2147483647) return NULL;
-            p->pos++;
+            (*pos)++;
         }
-        return create_num((int)val);
+        return create_const((int)val);
     }
-    if (islower(c)) {
-        p->pos++;
+    else if (islower((unsigned char)c)) {
+        (*pos)++;
         return create_var(c);
     }
-    if (strchr("+-*/%#!", c)) {
+    else if (c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '#' || c == '!') {
         char op = c;
-        p->pos++;
-        skip_spaces_pref(p);
-        if (p->s[p->pos] != '(') return NULL;
-        p->pos++; // '('
-        Node* left = parse_prefix_sub(p);
-        if (!left) return NULL;
-        skip_spaces_pref(p);
-        if (p->s[p->pos] == ',') {
-            p->pos++; // ','
-            Node* right = parse_prefix_sub(p);
-            if (!right) {
-                free_tree(left);
+        (*pos)++;
+        skip_spaces(s, pos);
+        if (s[*pos] != '(') return NULL;
+        (*pos)++; /* пропустить '(' */
+        Node* arg1 = parse_prefix_rec(s, pos);
+        if (!arg1) return NULL;
+        skip_spaces(s, pos);
+        if (s[*pos] == ',') {
+            /* бинарная операция */
+            (*pos)++; /* пропустить ',' */
+            Node* arg2 = parse_prefix_rec(s, pos);
+            if (!arg2) {
+                free_node(arg1);
                 return NULL;
             }
-            skip_spaces_pref(p);
-            if (p->s[p->pos] != ')') {
-                free_tree(left);
-                free_tree(right);
+            skip_spaces(s, pos);
+            if (s[*pos] != ')') {
+                free_node(arg1);
+                free_node(arg2);
                 return NULL;
             }
-            p->pos++; // ')'
-            return create_binary(op, left, right);
+            (*pos)++; /* пропустить ')' */
+            return create_binary(op, arg1, arg2);
         }
-        else if (p->s[p->pos] == ')') {
-            p->pos++; // ')'
-            return create_unary(op, left);
+        else if (s[*pos] == ')') {
+            /* унарная операция */
+            (*pos)++; /* пропустить ')' */
+            return create_unary(op, arg1);
         }
         else {
-            free_tree(left);
+            free_node(arg1);
             return NULL;
         }
     }
     return NULL;
 }
 
-Node* parse_prefix(const char* str) {
-    ParserPrefix p;
-    p.s = str;
-    p.pos = 0;
-    Node* res = parse_prefix_sub(&p);
-    if (res) {
-        skip_spaces_pref(&p);
-        if (p.s[p.pos] != '\0') {   // исправлено: p.s[p.pos]
-            free_tree(res);
-            return NULL;
+Node* parse_prefix(const char* s) {
+    int pos = 0;
+    Node* root = parse_prefix_rec(s, &pos);
+    if (root) {
+        skip_spaces(s, &pos);
+        if (s[pos] != '\0') {
+            free_node(root);
+            root = NULL;
         }
     }
-    return res;
+    return root;
 }
 
-// ===== ПАРСЕР ПОСТФИКСНОЙ ЗАПИСИ =====
-typedef struct {
-    const char* s;
-    int pos;
-} ParserPostfix;
-
-void skip_spaces_post(ParserPostfix* p) {
-    while (p->s[p->pos] && isspace(p->s[p->pos])) p->pos++;
-}
-
-Node* parse_postfix_sub(ParserPostfix* p) {
-    skip_spaces_post(p);
-    char c = p->s[p->pos];
+/* ---------- Парсер постфиксной записи ---------- */
+static Node* parse_postfix_rec(const char* s, int* pos) {
+    skip_spaces(s, pos);
+    char c = s[*pos];
     if (c == '\0') return NULL;
-    if (isdigit(c)) {
-        long long val = 0;
-        while (isdigit(p->s[p->pos])) {
-            val = val * 10 + (p->s[p->pos] - '0');
+    if (isdigit((unsigned char)c)) {
+        long val = 0;
+        int start = *pos;
+        while (isdigit((unsigned char)s[*pos])) {
+            val = val * 10 + (s[*pos] - '0');
             if (val > 2147483647) return NULL;
-            p->pos++;
+            (*pos)++;
         }
-        return create_num((int)val);
+        return create_const((int)val);
     }
-    if (islower(c)) {
-        p->pos++;
+    else if (islower((unsigned char)c)) {
+        (*pos)++;
         return create_var(c);
     }
-    if (c == '(') {
-        p->pos++; // '('
-        Node* left = parse_postfix_sub(p);
-        if (!left) return NULL;
-        skip_spaces_post(p);
-        if (p->s[p->pos] == ',') {
-            p->pos++; // ','
-            Node* right = parse_postfix_sub(p);
-            if (!right) {
-                free_tree(left);
+    else if (c == '(') {
+        (*pos)++; /* пропустить '(' */
+        Node* arg1 = parse_postfix_rec(s, pos);
+        if (!arg1) return NULL;
+        skip_spaces(s, pos);
+        if (s[*pos] == ',') {
+            /* бинарная операция */
+            (*pos)++; /* пропустить ',' */
+            Node* arg2 = parse_postfix_rec(s, pos);
+            if (!arg2) {
+                free_node(arg1);
                 return NULL;
             }
-            skip_spaces_post(p);
-            if (p->s[p->pos] != ')') {
-                free_tree(left);
-                free_tree(right);
+            skip_spaces(s, pos);
+            if (s[*pos] != ')') {
+                free_node(arg1);
+                free_node(arg2);
                 return NULL;
             }
-            p->pos++; // ')'
-            skip_spaces_post(p);
-            char op = p->s[p->pos];
-            if (!strchr("+-*/%#!", op)) {
-                free_tree(left);
-                free_tree(right);
+            (*pos)++; /* пропустить ')' */
+            skip_spaces(s, pos);
+            char op = s[*pos];
+            if (op != '+' && op != '-' && op != '*' && op != '/' && op != '%' && op != '#' && op != '!') {
+                free_node(arg1);
+                free_node(arg2);
                 return NULL;
             }
-            p->pos++;
-            return create_binary(op, left, right);
+            (*pos)++;
+            return create_binary(op, arg1, arg2);
         }
-        else if (p->s[p->pos] == ')') {
-            p->pos++; // ')'
-            skip_spaces_post(p);
-            char op = p->s[p->pos];
-            if (!strchr("+-*/%#!", op)) {
-                free_tree(left);
+        else if (s[*pos] == ')') {
+            /* унарная операция */
+            (*pos)++; /* пропустить ')' */
+            skip_spaces(s, pos);
+            char op = s[*pos];
+            if (op != '+' && op != '-' && op != '*' && op != '/' && op != '%' && op != '#' && op != '!') {
+                free_node(arg1);
                 return NULL;
             }
-            p->pos++;
-            return create_unary(op, left);
+            (*pos)++;
+            return create_unary(op, arg1);
         }
         else {
-            free_tree(left);
+            free_node(arg1);
             return NULL;
         }
     }
     return NULL;
 }
 
-Node* parse_postfix(const char* str) {
-    ParserPostfix p;
-    p.s = str;
-    p.pos = 0;
-    Node* res = parse_postfix_sub(&p);
-    if (res) {
-        skip_spaces_post(&p);
-        if (p.s[p.pos] != '\0') {   // исправлено: p.s[p.pos]
-            free_tree(res);
-            return NULL;
+Node* parse_postfix(const char* s) {
+    int pos = 0;
+    Node* root = parse_postfix_rec(s, &pos);
+    if (root) {
+        skip_spaces(s, &pos);
+        if (s[pos] != '\0') {
+            free_node(root);
+            root = NULL;
         }
     }
-    return res;
+    return root;
 }
 
-// ===== ВЫВОД ДЕРЕВА =====
-void print_prefix(Node* node, FILE* out) {
+/* ---------- Построение строки по дереву (префикс/постфикс) ---------- */
+typedef struct {
+    char* data;
+    size_t len;
+    size_t cap;
+} StringBuilder;
+
+void sb_init(StringBuilder* sb) {
+    sb->data = NULL;
+    sb->len = 0;
+    sb->cap = 0;
+}
+
+void sb_append_char(StringBuilder* sb, char c) {
+    if (sb->len + 1 >= sb->cap) {
+        size_t new_cap = sb->cap == 0 ? 16 : sb->cap * 2;
+        char* new_data = (char*)realloc(sb->data, new_cap);
+        sb->data = new_data;
+        sb->cap = new_cap;
+    }
+    sb->data[sb->len++] = c;
+    sb->data[sb->len] = '\0';
+}
+
+void sb_append_str(StringBuilder* sb, const char* str) {
+    while (*str)
+        sb_append_char(sb, *str++);
+}
+
+void sb_free(StringBuilder* sb) {
+    free(sb->data);
+    sb->data = NULL;
+    sb->len = sb->cap = 0;
+}
+
+void node_to_prefix(Node* node, StringBuilder* sb) {
     if (!node) return;
-    switch (node->type) {
-    case NODE_NUM:
-        fprintf(out, "%d", node->data.num);
-        break;
-    case NODE_VAR:
-        fprintf(out, "%c", node->data.var);
-        break;
-    case NODE_UNARY:
-        fprintf(out, "%c(", node->data.unary.op);
-        print_prefix(node->data.unary.child, out);
-        fprintf(out, ")");
-        break;
-    case NODE_BINARY:
-        fprintf(out, "%c(", node->data.binary.op);
-        print_prefix(node->data.binary.left, out);
-        fprintf(out, ",");
-        print_prefix(node->data.binary.right, out);
-        fprintf(out, ")");
-        break;
+    if (node->type == CONST) {
+        char buf[32];
+        sprintf(buf, "%d", node->data.const_val);
+        sb_append_str(sb, buf);
+    }
+    else if (node->type == VAR) {
+        sb_append_char(sb, node->data.var_name);
+    }
+    else if (node->type == UNARY) {
+        sb_append_char(sb, node->data.unary.op);
+        sb_append_char(sb, '(');
+        node_to_prefix(node->data.unary.operand, sb);
+        sb_append_char(sb, ')');
+    }
+    else { /* BINARY */
+        sb_append_char(sb, node->data.binary.op);
+        sb_append_char(sb, '(');
+        node_to_prefix(node->data.binary.left, sb);
+        sb_append_str(sb, ",");
+        node_to_prefix(node->data.binary.right, sb);
+        sb_append_char(sb, ')');
     }
 }
 
-void print_postfix(Node* node, FILE* out) {
+void node_to_postfix(Node* node, StringBuilder* sb) {
     if (!node) return;
-    switch (node->type) {
-    case NODE_NUM:
-        fprintf(out, "%d", node->data.num);
-        break;
-    case NODE_VAR:
-        fprintf(out, "%c", node->data.var);
-        break;
-    case NODE_UNARY:
-        fprintf(out, "(");
-        print_postfix(node->data.unary.child, out);
-        fprintf(out, ")%c", node->data.unary.op);
-        break;
-    case NODE_BINARY:
-        fprintf(out, "(");
-        print_postfix(node->data.binary.left, out);
-        fprintf(out, ",");
-        print_postfix(node->data.binary.right, out);
-        fprintf(out, ")%c", node->data.binary.op);
-        break;
+    if (node->type == CONST) {
+        char buf[32];
+        sprintf(buf, "%d", node->data.const_val);
+        sb_append_str(sb, buf);
+    }
+    else if (node->type == VAR) {
+        sb_append_char(sb, node->data.var_name);
+    }
+    else if (node->type == UNARY) {
+        sb_append_char(sb, '(');
+        node_to_postfix(node->data.unary.operand, sb);
+        sb_append_char(sb, ')');
+        sb_append_char(sb, node->data.unary.op);
+    }
+    else { /* BINARY */
+        sb_append_char(sb, '(');
+        node_to_postfix(node->data.binary.left, sb);
+        sb_append_str(sb, ",");
+        node_to_postfix(node->data.binary.right, sb);
+        sb_append_char(sb, ')');
+        sb_append_char(sb, node->data.binary.op);
     }
 }
 
-// ===== ПРОВЕРКА, ЧТО ВСЕ ПЕРЕМЕННЫЕ ОПРЕДЕЛЕНЫ =====
-int check_vars(Node* node, int* defined) {
-    if (!node) return 1;
-    switch (node->type) {
-    case NODE_NUM:
-        return 1;
-    case NODE_VAR: {
-        int idx = node->data.var - 'a';
-        if (idx < 0 || idx >= 26) return 0;
-        return defined[idx];
-    }
-    case NODE_UNARY:
-        return check_vars(node->data.unary.child, defined);
-    case NODE_BINARY:
-        return check_vars(node->data.binary.left, defined) &&
-            check_vars(node->data.binary.right, defined);
-    }
+/* ---------- Проверки переполнения ---------- */
+int safe_add(int a, int b, int* res) {
+    if (b > 0 && a > 2147483647 - b) return 1;
+    if (b < 0 && a < -2147483647 - b) return 1;
+    *res = a + b;
     return 0;
 }
 
-// ===== ВЫЧИСЛЕНИЕ =====
-long long eval_node(Node* node, int* vars, int* error) {
-    if (!node) { *error = 1; return 0; }
-    switch (node->type) {
-    case NODE_NUM:
-        return node->data.num;
-    case NODE_VAR: {
-        int idx = node->data.var - 'a';
-        if (idx < 0 || idx > 25) { *error = 1; return 0; }
-        return vars[idx];
+int safe_sub(int a, int b, int* res) {
+    if (b > 0 && a < -2147483647 + b) return 1;
+    if (b < 0 && a > 2147483647 + b) return 1;
+    *res = a - b;
+    return 0;
+}
+
+int safe_mul(int a, int b, int* res) {
+    if (a == 0 || b == 0) {
+        *res = 0;
+        return 0;
     }
-    case NODE_UNARY: {
-        long long val = eval_node(node->data.unary.child, vars, error);
+    if (a > 0 && b > 0) {
+        if (a > 2147483647 / b) return 1;
+    }
+    else if (a > 0 && b < 0) {
+        if (b < -2147483647 / a) return 1;
+    }
+    else if (a < 0 && b > 0) {
+        if (a < -2147483647 / b) return 1;
+    }
+    else {
+        if (-a > 2147483647 / -b) return 1;
+    }
+    *res = a * b;
+    return 0;
+}
+
+int safe_factorial(int n, int* res) {
+    if (n < 0) return 1;
+    int fact = 1;
+    int i;
+    for (i = 2; i <= n; i++) {
+        if (fact > 2147483647 / i) return 1;
+        fact *= i;
+    }
+    *res = fact;
+    return 0;
+}
+
+int gcd(int a, int b) {
+    while (b) {
+        int t = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+/* ---------- Вычисление значения выражения ---------- */
+int eval_node(Node* node, int* var_values, int* var_set, int* error) {
+    if (*error) return 0;
+    if (!node) {
+        *error = 1;
+        return 0;
+    }
+    if (node->type == CONST) {
+        return node->data.const_val;
+    }
+    else if (node->type == VAR) {
+        int idx = node->data.var_name - 'a';
+        if (!var_set[idx]) {
+            *error = 1;
+            return 0;
+        }
+        return var_values[idx];
+    }
+    else if (node->type == UNARY) {
+        int val = eval_node(node->data.unary.operand, var_values, var_set, error);
         if (*error) return 0;
-        if (node->data.unary.op == '-') return -val;
+        if (node->data.unary.op == '-') {
+            return -val;
+        }
         else if (node->data.unary.op == '!') {
-            if (val < 0) { *error = 1; return 0; }
-            long long res = 1;
-            for (long long i = 2; i <= val; i++) {
-                res *= i;
+            int res;
+            if (safe_factorial(val, &res)) {
+                *error = 1;
+                return 0;
             }
             return res;
         }
-        *error = 1;
-        return 0;
+        else {
+            *error = 1;
+            return 0;
+        }
     }
-    case NODE_BINARY: {
-        long long left = eval_node(node->data.binary.left, vars, error);
-        long long right = eval_node(node->data.binary.right, vars, error);
+    else { /* BINARY */
+        int left = eval_node(node->data.binary.left, var_values, var_set, error);
+        if (*error) return 0;
+        int right = eval_node(node->data.binary.right, var_values, var_set, error);
         if (*error) return 0;
         char op = node->data.binary.op;
-        if (op == '+') return left + right;
-        if (op == '-') return left - right;
-        if (op == '*') return left * right;
-        if (op == '/') {
+        if (op == '+') {
+            int res;
+            if (safe_add(left, right, &res)) { *error = 1; return 0; }
+            return res;
+        }
+        else if (op == '-') {
+            int res;
+            if (safe_sub(left, right, &res)) { *error = 1; return 0; }
+            return res;
+        }
+        else if (op == '*') {
+            int res;
+            if (safe_mul(left, right, &res)) { *error = 1; return 0; }
+            return res;
+        }
+        else if (op == '/') {
             if (right == 0) { *error = 1; return 0; }
             return left / right;
         }
-        if (op == '%') {
+        else if (op == '%') {
             if (right == 0) { *error = 1; return 0; }
             return left % right;
         }
-        if (op == '#') {
+        else if (op == '#') {
             if (left <= 0 || right <= 0) { *error = 1; return 0; }
-            long long a = left, b = right;
-            while (b) { long long t = a % b; a = b; b = t; }
-            return a;
-        }
-        *error = 1;
-        return 0;
-    }
-    }
-    *error = 1;
-    return 0;
-}
-
-// ===== ГЛОБАЛЬНОЕ ДЕРЕВО =====
-Node* root = NULL;
-
-// ===== ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ =====
-void print_incorrect(FILE* out) {
-    fprintf(out, "incorrect\n");
-}
-
-void print_not_loaded(FILE* out) {
-    fprintf(out, "not_loaded\n");
-}
-
-// ===== ОБРАБОТКА КОМАНД =====
-void handle_parse(const char* args, FILE* out) {
-    if (*args == '\0') {
-        print_incorrect(out);
-        return;
-    }
-    if (!is_valid_expr(args)) {
-        print_incorrect(out);
-        return;
-    }
-    Node* new_root = parse_infix(args);
-    if (new_root) {
-        if (root) free_tree(root);
-        root = new_root;
-        fprintf(out, "success\n");
-    }
-    else {
-        fprintf(out, "incorrect\n");
-    }
-}
-
-void handle_load_prf(const char* args, FILE* out) {
-    if (*args == '\0') {
-        print_incorrect(out);
-        return;
-    }
-    if (!is_valid_expr(args)) {
-        print_incorrect(out);
-        return;
-    }
-    Node* new_root = parse_prefix(args);
-    if (new_root) {
-        if (root) free_tree(root);
-        root = new_root;
-        fprintf(out, "success\n");
-    }
-    else {
-        fprintf(out, "incorrect\n");
-    }
-}
-
-void handle_load_pst(const char* args, FILE* out) {
-    if (*args == '\0') {
-        print_incorrect(out);
-        return;
-    }
-    if (!is_valid_expr(args)) {
-        print_incorrect(out);
-        return;
-    }
-    Node* new_root = parse_postfix(args);
-    if (new_root) {
-        if (root) free_tree(root);
-        root = new_root;
-        fprintf(out, "success\n");
-    }
-    else {
-        fprintf(out, "incorrect\n");
-    }
-}
-
-void handle_save_prf(FILE* out) {
-    if (root == NULL) {
-        print_not_loaded(out);
-        return;
-    }
-    print_prefix(root, out);
-    fprintf(out, "\n");
-}
-
-void handle_save_pst(FILE* out) {
-    if (root == NULL) {
-        print_not_loaded(out);
-        return;
-    }
-    print_postfix(root, out);
-    fprintf(out, "\n");
-}
-
-void handle_eval(const char* args, FILE* out) {
-    if (root == NULL) {
-        print_not_loaded(out);
-        return;
-    }
-    int vars[26] = { 0 };
-    int defined[26] = { 0 };
-    const char* p = args;
-    while (*p) {
-        while (isspace(*p)) p++;
-        if (*p == '\0') break;
-        if (!islower(*p)) { print_incorrect(out); return; }
-        char name = *p;
-        p++;
-        while (isspace(*p)) p++;
-        if (*p != '=') { print_incorrect(out); return; }
-        p++;
-        while (isspace(*p)) p++;
-        int sign = 1;
-        if (*p == '-') { sign = -1; p++; }
-        else if (*p == '+') p++;
-        if (!isdigit(*p)) { print_incorrect(out); return; }
-        long long val = 0;
-        while (isdigit(*p)) {
-            val = val * 10 + (*p - '0');
-            p++;
-        }
-        long long value = val * sign;
-        if (value < INT_MIN || value > INT_MAX) {
-            print_incorrect(out);
-            return;
-        }
-        int idx = name - 'a';
-        vars[idx] = (int)value;
-        defined[idx] = 1;
-        while (isspace(*p)) p++;
-        if (*p == ',') {
-            p++;
-            continue;
-        }
-        else if (*p == '\0') {
-            break;
+            return gcd(left, right);
         }
         else {
-            print_incorrect(out);
-            return;
+            *error = 1;
+            return 0;
         }
-    }
-    if (!check_vars(root, defined)) {
-        print_incorrect(out);
-        return;
-    }
-    int error = 0;
-    long long res = eval_node(root, vars, &error);
-    if (error) {
-        print_incorrect(out);
-    }
-    else {
-        fprintf(out, "%lld\n", res);
     }
 }
 
-// ===== MAIN =====
-int main() {
+/* ---------- Сбор переменных из дерева ---------- */
+void collect_vars(Node* node, int* vars) {
+    if (!node) return;
+    if (node->type == VAR) {
+        int idx = node->data.var_name - 'a';
+        vars[idx] = 1;
+    }
+    else if (node->type == UNARY) {
+        collect_vars(node->data.unary.operand, vars);
+    }
+    else if (node->type == BINARY) {
+        collect_vars(node->data.binary.left, vars);
+        collect_vars(node->data.binary.right, vars);
+    }
+}
+
+/* ---------- Основная программа ---------- */
+int main(void) {
     FILE* input = fopen("input.txt", "r");
     FILE* output = fopen("output.txt", "w");
-    if (!output) {
+    if (!input || !output) {
         if (input) fclose(input);
+        if (output) fclose(output);
         return 1;
     }
 
-    char line[10000];
-    if (input) {
-        while (fgets(line, sizeof(line), input)) {
-            line[strcspn(line, "\r\n")] = '\0';
-            size_t len = strlen(line);
-            while (len > 0 && isspace((unsigned char)line[len - 1])) {
-                line[len - 1] = '\0';
-                len--;
-            }
-            if (line[0] == '\0') continue;
+    Node* current_tree = NULL;
+    char line[1024];
 
-            char* p = line;
-            while (isspace(*p)) p++;
-            if (*p == '\0') continue;
+    while (fgets(line, sizeof(line), input)) {
+        line[strcspn(line, "\r\n")] = '\0';
 
-            char* cmd_start = p;
-            while (*p && !isspace(*p)) p++;
-            char* cmd_end = p;
-            int cmd_len = cmd_end - cmd_start;
+        char* p = line;
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (*p == '\0') continue;
 
-            while (isspace(*p)) p++;
-            char* args = p;
+        char cmd[32];
+        int n = 0;
+        if (sscanf(p, "%31s%n", cmd, &n) != 1) {
+            fprintf(output, "incorrect\n");
+            continue;
+        }
+        p += n;
+        while (*p && isspace((unsigned char)*p)) p++;
 
-            int handled = 0;
-
-            if (cmd_len == 5 && memcmp(cmd_start, "parse", 5) == 0) {
-                handle_parse(args, output);
-                handled = 1;
+        if (strcmp(cmd, "parse") == 0) {
+            Node* new_tree = parse_infix(p);
+            if (new_tree) {
+                if (current_tree) free_node(current_tree);
+                current_tree = new_tree;
+                fprintf(output, "success\n");
             }
-            else if (cmd_len == 8 && memcmp(cmd_start, "load_prf", 8) == 0) {
-                handle_load_prf(args, output);
-                handled = 1;
-            }
-            else if (cmd_len == 8 && memcmp(cmd_start, "load_pst", 8) == 0) {
-                handle_load_pst(args, output);
-                handled = 1;
-            }
-            else if (cmd_len == 8 && memcmp(cmd_start, "save_prf", 8) == 0) {
-                if (*args != '\0') {
-                    print_incorrect(output);
-                }
-                else {
-                    handle_save_prf(output);
-                }
-                handled = 1;
-            }
-            else if (cmd_len == 8 && memcmp(cmd_start, "save_pst", 8) == 0) {
-                if (*args != '\0') {
-                    print_incorrect(output);
-                }
-                else {
-                    handle_save_pst(output);
-                }
-                handled = 1;
-            }
-            else if (cmd_len == 4 && memcmp(cmd_start, "eval", 4) == 0) {
-                if (*args == '\0') {
-                    print_incorrect(output);
-                }
-                else {
-                    handle_eval(args, output);
-                }
-                handled = 1;
-            }
-
-            if (!handled) {
-                print_incorrect(output);
+            else {
+                fprintf(output, "incorrect\n");
             }
         }
-        fclose(input);
+        else if (strcmp(cmd, "load_prf") == 0) {
+            Node* new_tree = parse_prefix(p);
+            if (new_tree) {
+                if (current_tree) free_node(current_tree);
+                current_tree = new_tree;
+                fprintf(output, "success\n");
+            }
+            else {
+                fprintf(output, "incorrect\n");
+            }
+        }
+        else if (strcmp(cmd, "load_pst") == 0) {
+            Node* new_tree = parse_postfix(p);
+            if (new_tree) {
+                if (current_tree) free_node(current_tree);
+                current_tree = new_tree;
+                fprintf(output, "success\n");
+            }
+            else {
+                fprintf(output, "incorrect\n");
+            }
+        }
+        else if (strcmp(cmd, "save_prf") == 0) {
+            if (*p != '\0') {
+                fprintf(output, "incorrect\n");
+            }
+            else if (!current_tree) {
+                fprintf(output, "not_loaded\n");
+            }
+            else {
+                StringBuilder sb;
+                sb_init(&sb);
+                node_to_prefix(current_tree, &sb);
+                fprintf(output, "%s\n", sb.data);
+                sb_free(&sb);
+            }
+        }
+        else if (strcmp(cmd, "save_pst") == 0) {
+            if (*p != '\0') {
+                fprintf(output, "incorrect\n");
+            }
+            else if (!current_tree) {
+                fprintf(output, "not_loaded\n");
+            }
+            else {
+                StringBuilder sb;
+                sb_init(&sb);
+                node_to_postfix(current_tree, &sb);
+                fprintf(output, "%s\n", sb.data);
+                sb_free(&sb);
+            }
+        }
+        else if (strcmp(cmd, "eval") == 0) {
+            if (!current_tree) {
+                fprintf(output, "not_loaded\n");
+                continue;
+            }
+
+            int var_set[26] = { 0 };
+            int var_values[26] = { 0 };
+
+            if (*p == '\0') {
+                int vars_present[26] = { 0 };
+                collect_vars(current_tree, vars_present);
+                int has_vars = 0;
+                int i;
+                for (i = 0; i < 26; i++) {
+                    if (vars_present[i]) {
+                        has_vars = 1;
+                        break;
+                    }
+                }
+                if (has_vars) {
+                    fprintf(output, "no_var_values\n");
+                }
+                else {
+                    int error = 0;
+                    int res = eval_node(current_tree, var_values, var_set, &error);
+                    if (error)
+                        fprintf(output, "error\n");
+                    else
+                        fprintf(output, "%d\n", res);
+                }
+                continue;
+            }
+
+            char* arg = p;
+            int incorrect = 0;
+
+            while (*arg) {
+                while (*arg && isspace((unsigned char)*arg)) arg++;
+                if (*arg == '\0') break;
+
+                if (!islower((unsigned char)*arg)) { incorrect = 1; break; }
+                char var = *arg;
+                arg++;
+
+                if (*arg != '=') { incorrect = 1; break; }
+                arg++;
+
+                int sign = 1;
+                if (*arg == '-') { sign = -1; arg++; }
+                else if (*arg == '+') arg++;
+
+                if (!isdigit((unsigned char)*arg)) { incorrect = 1; break; }
+                long val = 0;
+                while (isdigit((unsigned char)*arg)) {
+                    val = val * 10 + (*arg - '0');
+                    if (val > 2147483647) { incorrect = 1; break; }
+                    arg++;
+                }
+                if (incorrect) break;
+                val *= sign;
+                if (val < -2147483647 || val > 2147483647) { incorrect = 1; break; }
+
+                int idx = var - 'a';
+                if (var_set[idx]) { incorrect = 1; break; }
+                var_set[idx] = 1;
+                var_values[idx] = (int)val;
+
+                while (*arg && isspace((unsigned char)*arg)) arg++;
+                if (*arg == ',') {
+                    arg++;
+                    continue;
+                }
+                else if (*arg == '\0') {
+                    break;
+                }
+                else {
+                    incorrect = 1;
+                    break;
+                }
+            }
+
+            if (incorrect) {
+                fprintf(output, "incorrect\n");
+                continue;
+            }
+
+            int vars_present[26] = { 0 };
+            collect_vars(current_tree, vars_present);
+            int missing = 0;
+            int extra = 0;
+            int i;
+            for (i = 0; i < 26; i++) {
+                if (vars_present[i] && !var_set[i]) missing = 1;
+                if (var_set[i] && !vars_present[i]) extra = 1;
+            }
+            if (missing) {
+                fprintf(output, "no_var_values\n");
+                continue;
+            }
+            if (extra) {
+                fprintf(output, "incorrect\n");
+                continue;
+            }
+
+            int error = 0;
+            int res = eval_node(current_tree, var_values, var_set, &error);
+            if (error)
+                fprintf(output, "error\n");
+            else
+                fprintf(output, "%d\n", res);
+        }
+        else {
+            fprintf(output, "incorrect\n");
+        }
     }
 
+    if (current_tree) free_node(current_tree);
+    fclose(input);
     fclose(output);
-    if (root) free_tree(root);
 
     FILE* memstat = fopen("memstat.txt", "w");
     if (memstat) {
-        fprintf(memstat, "malloc:%d\n", malloc_count);
-        fprintf(memstat, "calloc:0\n");
-        fprintf(memstat, "realloc:0\n");
-        fprintf(memstat, "free:%d\n", free_count);
+        fprintf(memstat, "malloc:%lu\n", (unsigned long)malloc_count);
+        fprintf(memstat, "calloc:%lu\n", (unsigned long)calloc_count);
+        fprintf(memstat, "realloc:%lu\n", (unsigned long)realloc_count);
+        fprintf(memstat, "free:%lu\n", (unsigned long)free_count);
         fclose(memstat);
     }
+
     return 0;
 }
